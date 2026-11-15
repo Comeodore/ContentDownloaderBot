@@ -6,6 +6,7 @@ Telegram bot: send a link, get the video or photos back.
 - **Instagram**: public reels, posts, carousels
 - **YouTube**: Shorts, videos, clips
 - **Threads**: public videos, photos, carousels
+- **X (Twitter)**: public posts with videos, photos and GIFs (mixed ones too, plus a quoted post's media), recorded Spaces, broadcast replays; the post text comes as the caption
 
 Timecodes after a link (`<link> 1:00-1:10, 2:10-2:55`) cut clips.
 
@@ -38,7 +39,7 @@ Offline: no network, Telegram or real downloads.
 |---|---|
 | `BOT_TOKEN` | token from [@BotFather](https://t.me/BotFather) (required) |
 | `MAX_FILE_SIZE_MB` | file size limit: `49` without a local server, up to `1900` with one |
-| `COOKIES_FILE` | path to `cookies.txt` (TikTok/YouTube sessions; Instagram and Threads never get cookies, see below) |
+| `COOKIES_FILE` | path to `cookies.txt` (TikTok/YouTube sessions; Instagram, Threads and X never get cookies, see below) |
 | `OWNER_ID` | owner's Telegram id: uploads cookies, gets failure reports |
 | `YTDLP_AUTO_UPDATE_HOURS` | restart period to update yt-dlp (`0` = off) |
 | `TELEGRAM_API_BASE` | local Bot API server URL, for files up to 2 GB |
@@ -101,11 +102,13 @@ Logs: `docker compose logs -f bot`.
 2. Log in to the site and export **only the current site**, not all cookies: the bot replaces every site found in the file.
 3. Send the file to the bot as a document (owner only); it's merged into the existing one.
 
-## Instagram and Threads: guest only
+## Instagram, Threads and X: guest only
 
-Instagram and Threads are fetched **as a guest only**: the bot never sends them cookies, even if `cookies.txt` has some (an upload of their cookies is saved but reported as not used). Public posts, reels and carousels need no login.
+Instagram, Threads and X are fetched **as a guest only**: the bot never sends them cookies, even if `cookies.txt` has some (an upload of their cookies is saved but reported as not used). Public posts, reels and carousels need no login.
 
-Guests don't get stories, private accounts, or age- and audience-restricted posts. For those the user sees "Instagram/Threads shows this post only to signed-in users … I download without an account, so this one is out of my reach." Such a failure is only logged (`Download failed for …`): the owner gets no report, and Claude's worker gets nothing. A deleted Instagram post gets the same message, since to a guest it looks the same.
+Guests don't get stories, private (protected) accounts, or age- and audience-restricted posts. For those the user sees "Instagram/Threads/X shows this post only to signed-in users … I download without an account, so this one is out of my reach." Such a failure is only logged (`Download failed for …`): the owner gets no report, and Claude's worker gets nothing. A deleted Instagram post gets the same message, since to a guest it looks the same; a deleted X post is told apart ("no longer available").
+
+X links from embed fixers (`fxtwitter.com`, `vxtwitter.com`, `fixupx.com`, `fixvx.com`) are rewritten to `x.com`; the bot never contacts those hosts. A post's links aren't followed: a post with no media of its own is "text only", except a card of a Space or a broadcast. A GIF comes as a Telegram animation (as a video inside an album).
 
 > ⚠️ Why no account: the bot is public, and Instagram most likely takes a browser session replayed from a server for a stolen or automated one. The owner's account was locked twice in 2026-11: once when every link went through it, and again when it was only a fallback (27 requests in 4 days). Don't bring a session back without the owner's OK.
 
@@ -115,7 +118,7 @@ Guests don't get stories, private accounts, or age- and audience-restricted post
 bot.py                — aiogram handlers, polling, scheduled restart
 downloader.py         — yt-dlp wrapper: link checks, download, limits
 config.py             — .env loading
-yt_dlp_plugins/       — yt-dlp plugins: Threads, Instagram photos/stories, TikTok photos
+yt_dlp_plugins/       — yt-dlp plugins: Threads, Instagram photos/stories, TikTok photos, X photos/GIFs
 Dockerfile            — bot image (python + ffmpeg)
 docker/entrypoint.sh  — yt-dlp update on start, then the bot
 docker-compose.yml    — bot + local Bot API server

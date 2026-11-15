@@ -1,8 +1,9 @@
-"""yt-dlp wrapper: videos and photos from TikTok, Instagram, YouTube and Threads.
+"""yt-dlp wrapper: videos and photos from TikTok, Instagram, YouTube, Threads and X.
 
 Handles single videos, photos and multi-item posts (carousels, TikTok slideshows
-with music). Instagram photos and stories, Threads and TikTok photo posts come
-from our plugins in yt_dlp_plugins: yt-dlp itself only takes videos there.
+with music). Instagram photos and stories, Threads, X photos and GIFs and TikTok
+photo posts come from our plugins in yt_dlp_plugins: yt-dlp itself only takes
+videos there.
 """
 from __future__ import annotations
 
@@ -51,7 +52,15 @@ _SITES = {
     # youtube-nocookie.com: the embedded player (/embed/).
     "youtube": ("youtube.com", "youtu.be", "youtube-nocookie.com"),
     "threads": ("threads.com", "threads.net"),
+    # The fx/vx/fixup hosts are embed fixers people paste into chats: the same
+    # post paths, rewritten to x.com by _normalize_url.
+    "twitter": ("x.com", "twitter.com", "fxtwitter.com", "vxtwitter.com", "fixupx.com",
+                "fixvx.com"),
 }
+
+# Hosts yt-dlp's X extractors take as they are.
+_X_HOSTS = ("x.com", "www.x.com", "mobile.x.com", "twitter.com", "www.twitter.com",
+            "mobile.twitter.com", "m.twitter.com")
 
 # Post extractors of our sites only (names match in full). Otherwise generic takes
 # unrecognised links and follows any address or redirect. Profiles, tags and feeds
@@ -64,6 +73,8 @@ _ALLOWED_EXTRACTORS = [
     r"youtube", r"youtube:tab",              # tab: a video opened from a playlist
     r"youtube:clip",
     r"threads",                              # our plugin
+    r"twitter(?:\+videobot)?",               # X posts (our override: photos, GIFs)
+    r"twitter:spaces", r"twitter:broadcast", # recorded Spaces, broadcast replays
 ]
 
 # YouTube videos besides /watch?v=: Shorts, embeds and clips. The 11-character
@@ -104,6 +115,9 @@ class MediaItem:
     duration: int | None = None
     # Slideshow music, sent as a separate track with these tags.
     is_audio: bool = False
+    # An X GIF (a silent mp4): sent as an animation when it comes alone. Albums
+    # take no animations, so among other media it goes as a video.
+    is_animation: bool = False
     title: str | None = None
     performer: str | None = None
 
@@ -128,7 +142,7 @@ class DownloadError(Exception):
         the bot has no cookies for the site, nor for the guest-only sites.
     waf: the site's WAF rejected the TLS fingerprint (TikTok); retry with
         another impersonate target.
-    guest_wall: Instagram or Threads won't show the post to a guest. User-side,
+    guest_wall: Instagram, Threads or X won't show the post to a guest. User-side,
         and only logged: the owner asked not to get reports for these (2026-11-11).
     """
 
@@ -158,7 +172,7 @@ def extract_url(text: str) -> str | None:
 
 
 def site_of(url: str) -> str | None:
-    """The link's site ("tiktok", "instagram", "youtube", "threads") or None."""
+    """The link's site ("tiktok", "instagram", "youtube", "threads", "twitter") or None."""
     try:
         parts = urlsplit(url)
         port = parts.port
@@ -193,24 +207,27 @@ def is_supported(url: str) -> bool:
 
 
 def _normalize_url(url: str) -> str:
-    """TikTok links in the form yt-dlp recognises; others unchanged.
+    """TikTok and X links in the form yt-dlp recognises; others unchanged.
 
-    The extractor needs www.tiktok.com: links without www and old mobile
+    The TikTok extractor needs www.tiktok.com: links without www and old mobile
     m.tiktok.com/v/<id>.html are "Unsupported URL". vm./vt. have their own.
+    X's take only x.com and twitter.com (www., m., mobile.), so other hosts of
+    the site (fxtwitter.com and the like) become x.com with the same path.
     """
-    if site_of(url) != "tiktok":
-        return url
+    site = site_of(url)
     parts = urlsplit(url)
+    if site == "twitter":
+        if parts.netloc in _X_HOSTS:
+            return url
+        return urlunsplit(("https", "x.com", parts.path, parts.query, ""))
+    if site != "tiktok":
+        return url
     if parts.hostname in ("www.tiktok.com", "vm.tiktok.com", "vt.tiktok.com"):
         return url
     path = parts.path
     if old_mobile := re.fullmatch(r"/v/(\d+)\.html", path):
         path = f"/share/video/{old_mobile.group(1)}"
     return urlunsplit(("https", "www.tiktok.com", path, parts.query, ""))
-
-
-def is_threads(url: str) -> bool:
-    return site_of(url) == "threads"
 
 
 class _SameSiteRedirects(urllib.request.HTTPRedirectHandler):
@@ -323,13 +340,20 @@ _SESSION_EXPIRED_MARKERS = ("session expired",)
 # (owner's decision, 2026-11-11). A saved session got the owner's account locked
 # twice: on 2026-11-06, when every link went through it, and on 2026-11-10/11,
 # when it was only a fallback (27 requests in 4 days). Don't bring cookies back
-# for these sites without the owner's OK.
-_GUEST_ONLY_SITES = ("instagram", "threads")
+# for these sites without the owner's OK. X joined them when it was added
+# (2026-11-15): a public bot behind an X account risks the same lock.
+_GUEST_ONLY_SITES = ("instagram", "threads", "twitter")
 
 # What a guest is refused: needs a login, restricted, or hidden from logged-out
 # visitors. Guests can't tell this from a deleted post: Instagram answers a
 # deleted reel with the same "empty media response" (verified 2026-11-10).
 _GUEST_WALL_MARKERS = _AUTH_MARKERS + ("hidden from logged-out", "not shown to logged-out")
+# X refuses guests only through yt-dlp's login-required text (age-restricted or
+# protected posts) and our plugin's tombstone error. Its rate limits and API
+# errors are the bot's problem and must still be reported.
+_SITE_GUEST_WALL_MARKERS = {
+    "twitter": ("for the authentication", "hidden from logged-out"),
+}
 
 _GUEST_ONLY_NOTE = "I download without an account, so this one is out of my reach."
 _GUEST_WALL_MESSAGES = {
@@ -341,6 +365,8 @@ _GUEST_WALL_MESSAGES = {
                "or deleted. " + _GUEST_ONLY_NOTE,
     "threads quote": "This post quotes another one, and Threads shows that one only to "
                      "signed-in users (or it was deleted). " + _GUEST_ONLY_NOTE,
+    "twitter": "X shows this post only to signed-in users: it may be age-restricted "
+               "or from a protected account. " + _GUEST_ONLY_NOTE,
 }
 
 # The TikTok extractor's failure on a WAF stub or JS challenge.
@@ -355,6 +381,7 @@ _ERROR_MESSAGES = (
     (("hidden from logged-out", "could not find post data"),
      "The site didn't hand over this post — it's deleted, "
      "or visible only to logged-in users.", False),
+    # The Threads and X plugins: no media in the post.
     (("has no photo or video",),
      "This post is text only — no photo or video in it.", True),
     # Our Instagram plugin: the story expired (24 h). Not a login error.
@@ -427,7 +454,8 @@ def _as_download_error(e: Exception, site: str | None = None) -> DownloadError:
     # Flags come from yt-dlp's text: the translation may lose the words.
     waf = any(marker in low for marker in _WAF_MARKERS)
 
-    if site in _GUEST_ONLY_SITES and any(marker in low for marker in _GUEST_WALL_MARKERS):
+    wall = _SITE_GUEST_WALL_MARKERS.get(site, _GUEST_WALL_MARKERS)
+    if site in _GUEST_ONLY_SITES and any(marker in low for marker in wall):
         return _guest_wall_error(site, raw)
 
     # Access errors are cookie problems. Without the site's cookies in the
@@ -553,7 +581,7 @@ def _no_cookies_error(site: str | None) -> DownloadError:
 
 
 def _extract_info(opts: dict, url: str) -> dict:
-    """extract_info; Instagram and Threads never get cookies (_GUEST_ONLY_SITES)."""
+    """extract_info; Instagram, Threads and X never get cookies (_GUEST_ONLY_SITES)."""
     site = site_of(url)
     if site in _GUEST_ONLY_SITES:
         return _extract_info_attempts({**opts, "cookiefile": None}, url)
@@ -651,7 +679,7 @@ def _build_opts(config: Config, out_template: str, url: str, work_dir: str) -> d
         "playlistend": MAX_POST_ITEMS,
         "match_filter": _skip_live,
     }
-    # Instagram/Threads carousels are playlists.
+    # Instagram/Threads carousels and X posts with several media are playlists.
     if site_of(url) in _GUEST_ONLY_SITES:
         opts["noplaylist"] = False
     elif cookies := _cookies_for_run(config, work_dir):
@@ -752,7 +780,7 @@ def _download_blocking(url: str, config: Config, work_dir: str) -> DownloadResul
             f"{config.max_file_size_mb} MB limit."
         )
 
-    # Item metadata by id, for track tags (file name: NNN-<id>.<ext>).
+    # Item metadata by id, for track tags and GIFs (file name: NNN-<id>.<ext>).
     entries = {e["id"]: e for e in info.get("entries") or [info] if e and e.get("id")}
     items = []
     convert_seconds = 0.0
@@ -760,8 +788,8 @@ def _download_blocking(url: str, config: Config, work_dir: str) -> DownloadResul
         ext = os.path.splitext(f)[1].lower()
         is_video = ext in VIDEO_EXTS
         item = MediaItem(path=f, is_video=is_video, is_audio=ext in AUDIO_EXTS)
+        entry = entries.get(os.path.splitext(os.path.basename(f))[0].split("-", 1)[-1]) or {}
         if item.is_audio:
-            entry = entries.get(os.path.splitext(os.path.basename(f))[0].split("-", 1)[-1]) or {}
             item.title = entry.get("track") or entry.get("title")
             item.performer = entry.get("artist")
             item.duration = _to_int(entry.get("duration"))
@@ -773,6 +801,7 @@ def _download_blocking(url: str, config: Config, work_dir: str) -> DownloadResul
             item.width = meta.get("w")
             item.height = meta.get("h")
             item.duration = meta.get("dur")
+            item.is_animation = bool(entry.get("videobot_animation"))
         items.append(item)
 
     total = sum(os.path.getsize(i.path) for i in items)

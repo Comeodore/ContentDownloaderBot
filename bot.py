@@ -61,7 +61,8 @@ WELCOME = (
     "• TikTok — videos without watermark, photo slideshows + their music\n"
     "• Instagram — public Reels, posts, carousels\n"
     "• YouTube — Shorts, videos and clips\n"
-    "• Threads — public videos, photos, carousels\n\n"
+    "• Threads — public videos, photos, carousels\n"
+    "• X (Twitter) — public posts: videos, photos, GIFs, Spaces\n\n"
     "✂️ To cut clips, add timecodes after the link:\n"
     "<code>&lt;link&gt; 1:00-1:10, 2:10-2:55</code>\n"
     # "30 min" is MAX_CUT_SECONDS.
@@ -72,15 +73,16 @@ WELCOME = (
 BOT_NAME = "Content Downloader"
 BOT_SHORT_DESCRIPTION = (
     "Send a link — get the video, photos or slideshow from TikTok, Instagram, "
-    "YouTube and Threads. No watermark."
+    "YouTube, Threads and X. No watermark."
 )
 BOT_DESCRIPTION = (
-    "Downloads videos and posts from TikTok, Instagram, YouTube and Threads — "
+    "Downloads videos and posts from TikTok, Instagram, YouTube, Threads and X — "
     "just send a link.\n\n"
     "• TikTok — videos without watermark, photo slideshows with their music\n"
     "• Instagram — public Reels, posts, carousels\n"
     "• YouTube — Shorts, videos and clips\n"
-    "• Threads — public videos, photos, carousels\n\n"
+    "• Threads — public videos, photos, carousels\n"
+    "• X (Twitter) — public posts: videos, photos, GIFs, Spaces\n\n"
     "✂️ Cut clips: add timecodes after the link, e.g. 1:00-1:10, 2:10-2:55"
 )
 
@@ -120,7 +122,7 @@ async def handle_cookies_upload(message: Message, config: Config) -> None:
         text = "✅ Cookies updated for: " + html.quote(", ".join(domains))
         if unused := downloader.unused_cookie_sites(domains):
             text += ("\n⚠️ Not used: " + html.quote(", ".join(unused))
-                     + " — the bot downloads Instagram and Threads without an account.")
+                     + " — the bot downloads Instagram, Threads and X without an account.")
         await message.answer(text)
         logger.info("Cookies updated by owner %s: %s", _who(message), ", ".join(domains))
     except Exception:  # noqa: BLE001
@@ -185,7 +187,7 @@ async def handle_link(message: Message, config: Config) -> None:
     if not downloader.is_supported(url):
         await message.answer(
             "This link isn't supported. Send a link to a single video or post "
-            "from TikTok, YouTube, Instagram or Threads."
+            "from TikTok, YouTube, Instagram, Threads or X."
         )
         return
 
@@ -610,9 +612,9 @@ def _truncate_utf16(text: str, limit: int = CAPTION_LIMIT) -> str:
     return text
 
 
-def _caption_for(result: downloader.DownloadResult) -> str | None:
-    """The post text for the caption: description, else title."""
-    text = (result.description or "").strip() or (result.title or "").strip()
+def _caption_for(result: downloader.DownloadResult, use_title: bool = True) -> str | None:
+    """The post text for the caption: description, else (use_title) title."""
+    text = (result.description or "").strip() or (use_title and (result.title or "").strip())
     if not text or text == "video":
         return None
     return html.quote(_truncate_utf16(text))
@@ -626,10 +628,12 @@ async def _send_media(message: Message, result: downloader.DownloadResult, url: 
 
     Each send is retried after Telegram's own failures (see _upload)."""
     quiet = {"disable_notification": disable_notification}
-    # Without a caption given, only Threads gets the post text: elsewhere
-    # descriptions are mostly hashtags.
-    if caption is None and downloader.is_threads(url):
-        caption = _caption_for(result)
+    # Without a caption given, only Threads and X get the post text: elsewhere
+    # descriptions are mostly hashtags. An X post without text gets none (its
+    # title is just the author's name).
+    site = downloader.site_of(url)
+    if caption is None and site in ("threads", "twitter"):
+        caption = _caption_for(result, use_title=site == "threads")
     visual = [it for it in result.items if not it.is_audio]
     sent: list[Message] = []
 
@@ -672,6 +676,15 @@ async def _send_single(
     message: Message, it: downloader.MediaItem, caption: str | None = None,
     disable_notification: bool | None = None,
 ) -> Message:
+    if it.is_animation:
+        return await message.answer_animation(
+            animation=FSInputFile(it.path, filename="animation.mp4"),
+            caption=caption,
+            duration=it.duration,
+            width=it.width,
+            height=it.height,
+            disable_notification=disable_notification,
+        )
     if it.is_video:
         return await message.answer_video(
             video=FSInputFile(it.path, filename="video.mp4"),

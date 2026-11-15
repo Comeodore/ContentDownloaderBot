@@ -83,6 +83,7 @@ CUSTOM_EMOJI_FALLBACK = "⭐"
 
 _POST_LINK_RE = re.compile(r"(?:https?://)?t\.me/c/(\d+)/(?:\d+/)?(\d+)")
 _INSTAGRAM_CODE_RE = re.compile(r"/(?:p|reels?|tv)/([^/]+)")
+_X_STATUS_RE = re.compile(r"/status(?:es)?/(\d+)")
 
 
 # ── Pure helpers ────────────────────────────────────────────────────────────
@@ -139,11 +140,14 @@ def post_meta(msg) -> tuple[int | None, str | None]:
 
 
 def dedup_key(url: str) -> str:
-    """Same video, same key: Instagram /p/, /reel/, /reels/ and query strings ignored."""
+    """Same video, same key: Instagram /p/, /reel/, /reels/, X hosts and authors,
+    and query strings ignored."""
     site = downloader.site_of(url) or "?"
     parts = urlsplit(url)
     if site == "instagram" and (m := _INSTAGRAM_CODE_RE.search(parts.path)):
         return f"instagram:{m.group(1)}"
+    if site == "twitter" and (m := _X_STATUS_RE.search(parts.path)):
+        return f"twitter:{m.group(1)}"
     return f"{site}:{(parts.hostname or '').lower()}{parts.path.rstrip('/')}?{parts.query}"
 
 

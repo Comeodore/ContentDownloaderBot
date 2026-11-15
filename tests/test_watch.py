@@ -76,6 +76,11 @@ def test_dedup_key_ignores_query_and_url_form():
     assert keys == {"instagram:ABCdef12345"}
     assert (watch.dedup_key("https://www.youtube.com/watch?v=a")
             != watch.dedup_key("https://www.youtube.com/watch?v=b"))
+    assert {watch.dedup_key(u) for u in (
+        "https://x.com/someone/status/123?s=46",
+        "https://twitter.com/i/web/status/123",
+        "https://fxtwitter.com/someone/status/123/photo/1",
+    )} == {"twitter:123"}
 
 
 def test_reaction_html():

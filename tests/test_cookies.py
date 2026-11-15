@@ -33,6 +33,7 @@ def test_has_session_without_file_or_site(cookie_file, tmp_path):
     (["instagram.com", "tiktok.com"], ["instagram.com"]),
     (["i.instagram.com", "threads.com", "threads.net"], ["i.instagram.com", "threads.com", "threads.net"]),
     (["youtube.com", "tiktok.com"], []),
+    (["x.com", "twitter.com", "youtube.com"], ["x.com", "twitter.com"]),
 ])
 def test_unused_cookie_sites(sites, unused):
     assert d.unused_cookie_sites(sites) == unused

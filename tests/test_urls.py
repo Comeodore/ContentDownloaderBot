@@ -37,6 +37,14 @@ def test_extract_url(text, url):
     ("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ", "youtube"),
     ("https://www.threads.com/@u/post/abc", "threads"),
     ("https://threads.net/@u/post/abc", "threads"),
+    ("https://x.com/u/status/1", "twitter"),
+    ("https://twitter.com/u/status/1/photo/1", "twitter"),
+    ("https://mobile.twitter.com/u/status/1", "twitter"),
+    ("https://x.com/i/spaces/1abc", "twitter"),
+    ("https://fxtwitter.com/u/status/1", "twitter"),
+    ("https://d.fxtwitter.com/u/status/1.mp4", "twitter"),
+    ("https://vxtwitter.com/u/status/1", "twitter"),
+    ("https://fixupx.com/u/status/1", "twitter"),
 ])
 def test_site_of_accepts(url, site):
     assert d.site_of(url) == site
@@ -55,6 +63,9 @@ def test_site_of_accepts(url, site):
     "https://nottiktok.com/@u/video/1",
     "https://tiktok.com.evil.com/@u/video/1",
     "https://192.168.0.1/",
+    "https://box.com/u/status/1",
+    "https://x.com.evil.com/u/status/1",
+    "https://x.com@192.168.0.1/u/status/1",
     # YouTube pages that aren't a single video.
     "https://www.youtube.com/@channel",
     "https://www.youtube.com/playlist?list=PL1",
@@ -71,11 +82,6 @@ def test_site_of_rejects(url):
     assert not d.is_supported(url)
 
 
-def test_is_threads():
-    assert d.is_threads("https://www.threads.com/@u/post/abc")
-    assert not d.is_threads("https://www.instagram.com/p/abc/")
-
-
 @pytest.mark.parametrize("url, normalized", [
     ("https://tiktok.com/@u/video/1?lang=en", "https://www.tiktok.com/@u/video/1?lang=en"),
     ("https://m.tiktok.com/v/123.html", "https://www.tiktok.com/share/video/123"),
@@ -83,6 +89,14 @@ def test_is_threads():
     ("https://vm.tiktok.com/ZSabc/", "https://vm.tiktok.com/ZSabc/"),
     ("https://vt.tiktok.com/ZSabc/", "https://vt.tiktok.com/ZSabc/"),
     ("https://www.instagram.com/p/abc/", "https://www.instagram.com/p/abc/"),
+    ("https://x.com/u/status/1?s=46&t=abc", "https://x.com/u/status/1?s=46&t=abc"),
+    ("https://twitter.com/u/status/1", "https://twitter.com/u/status/1"),
+    ("https://mobile.twitter.com/u/status/1", "https://mobile.twitter.com/u/status/1"),
+    ("https://fxtwitter.com/u/status/1", "https://x.com/u/status/1"),
+    ("https://d.fxtwitter.com/u/status/1.mp4", "https://x.com/u/status/1.mp4"),
+    ("https://fixupx.com/u/status/1?s=20#top", "https://x.com/u/status/1?s=20"),
+    ("https://x.com:443/u/status/1", "https://x.com/u/status/1"),
+    ("https://X.com/u/status/1", "https://x.com/u/status/1"),
 ])
 def test_normalize_url(url, normalized):
     assert d._normalize_url(url) == normalized
