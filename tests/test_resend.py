@@ -103,7 +103,7 @@ def test_resend_replies_to_the_user_with_the_download(monkeypatch, config, teleg
     downloads(monkeypatch)
     assert asyncio.run(inbox.resend(cfg, rid)) == 2
     args, kwargs = telegram.send_message.await_args
-    assert args[0] == 42 and IG in args[1] and args[1].startswith("✅")
+    assert args[0] == 42 and IG in args[1] and "bug is fixed" in args[1]
     assert kwargs["reply_parameters"].message_id == 7
     chat, result, url = telegram.media.await_args.args
     assert chat.chat.id == 42 and url == IG and len(result.items) == 1

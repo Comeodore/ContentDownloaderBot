@@ -624,8 +624,8 @@ async def _send_clip(message: Message, clip: downloader.MediaItem, label: str,
 
 # Resending a request that failed on the bot's side, once a fix makes it work
 # (the Claude worker runs `inbox.py resend <id>`).
-_FIXED_NOTE = ("✅ This link didn't download earlier because of a bug on my side. "
-               "It's fixed now — here it is:\n{url}")
+_FIXED_NOTE = ("Earlier you ran into a download error with this link — {url}\n"
+               "✅ The bug is fixed, the download is below.")
 
 
 def _origin_ranges(origin: dict) -> list[tuple[int, int]]:
