@@ -39,9 +39,9 @@ from urllib.parse import urlsplit
 
 from yt_dlp.extractor.instagram import InstagramIE, InstagramStoryIE
 from yt_dlp.networking.exceptions import HTTPError
-from yt_dlp.utils import ExtractorError, determine_ext, int_or_none, traverse_obj, url_or_none
+from yt_dlp.utils import ExtractorError, int_or_none, traverse_obj, url_or_none
 
-from yt_dlp_plugins.extractor._images import best_image
+from yt_dlp_plugins.extractor._images import best_image, image_ext
 
 # The native H.264 must be at least this share of the best VP9's short side.
 # Instagram's ladder goes 1080 -> 720 (0.67); a smaller one isn't worth the
@@ -145,7 +145,7 @@ def _with_photo_format(info, product_media):
     info['formats'] = [{
         'format_id': 'photo',
         'url': best['url'],
-        'ext': determine_ext(best['url'], 'jpg'),
+        'ext': image_ext(best['url']),
         'width': best.get('width'),
         'height': best.get('height'),
     }]

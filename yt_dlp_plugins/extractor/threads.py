@@ -18,14 +18,13 @@ from yt_dlp.extractor.common import InfoExtractor
 from yt_dlp.utils import (
     ExtractorError,
     decode_base_n,
-    determine_ext,
     parse_qs,
     remove_end,
     strip_or_none,
     traverse_obj,
 )
 
-from yt_dlp_plugins.extractor._images import best_image
+from yt_dlp_plugins.extractor._images import best_image, image_ext
 
 _BASE_URL = 'https://www.threads.com/'
 # Threads web client's X-IG-App-ID; without it the private API redirects to login.
@@ -101,7 +100,7 @@ class ThreadsIE(InfoExtractor):
             'formats': [{
                 'format_id': 'photo',
                 'url': best['url'],
-                'ext': determine_ext(best['url'], 'jpg'),
+                'ext': image_ext(best['url']),
                 'width': best.get('width'),
                 'height': best.get('height'),
             }],

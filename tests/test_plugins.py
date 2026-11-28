@@ -7,7 +7,7 @@ from yt_dlp.utils import ExtractorError
 
 import downloader
 import yt_dlp_plugins.extractor.instagram_extras as ig
-from yt_dlp_plugins.extractor._images import best_image
+from yt_dlp_plugins.extractor._images import best_image, image_ext
 from yt_dlp_plugins.extractor.threads import ThreadsIE
 from yt_dlp_plugins.extractor.tiktok_photos import TikTokPhotoIE, _printable
 
@@ -34,7 +34,29 @@ def test_best_image_keeps_the_first_among_equals():
     assert best_image({}, [img("first"), img("second")])["url"] == "first"
 
 
+# Instagram's CDN since 2026-11-28: a .heic path, served as JPEG.
+HEIC_AS_JPEG = ("https://scontent-iev1-1.cdninstagram.com/v/t51.82787-15/1_n.heic"
+                "?stp=c342.0.756.756a_dst-jpg_e35_s755x756_tt6&_nc_cat=1")
+
+
+@pytest.mark.parametrize("url, ext", [
+    (HEIC_AS_JPEG, "jpg"),
+    ("https://cdn/1_n.heic?stp=dst-jpegr_e35_tt6", "jpg"),
+    ("https://cdn/1_n.jpg?stp=dst-webp_s640x640", "webp"),
+    ("https://cdn/1_n.webp?stp=e35_tt6", "webp"),
+    ("https://cdn/1_n.png", "png"),
+    ("https://cdn/photo", "jpg"),
+])
+def test_image_ext_follows_the_served_format(url, ext):
+    assert image_ext(url) == ext
+
+
 # ── instagram_extras ────────────────────────────────────────────────────────
+
+def test_photo_format_of_a_heic_path_served_as_jpeg():
+    media = {"image_versions2": {"candidates": [img(HEIC_AS_JPEG)]}}
+    assert ig._with_photo_format({"id": "x"}, media)["formats"][0]["ext"] == "jpg"
+
 
 def test_photo_format_added_to_media_without_video():
     media = {"original_width": 1080, "original_height": 1350, "image_versions2": {"candidates": [
@@ -243,6 +265,11 @@ def test_threads_photo_entry_and_text_post():
     entry = ThreadsIE()._media_entry(media, "CODE")
     assert entry["formats"][0]["url"] == "https://i/orig.jpg"
     assert ThreadsIE()._media_entry({"pk": 3}, "CODE") is None
+
+
+def test_threads_photo_of_a_heic_path_served_as_jpeg():
+    media = {"pk": 4, "image_versions2": {"candidates": [img(HEIC_AS_JPEG)]}}
+    assert ThreadsIE()._media_entry(media, "CODE")["formats"][0]["ext"] == "jpg"
 
 
 def test_threads_carousel_skips_text_items():
