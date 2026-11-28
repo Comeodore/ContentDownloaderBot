@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 
 from aiogram import Bot, Dispatcher, F, html
 from aiogram.client.default import DefaultBotProperties
@@ -29,6 +30,7 @@ from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import CommandStart
 from aiogram.types import (
     CallbackQuery,
+    Chat,
     FSInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -36,6 +38,7 @@ from aiogram.types import (
     InputMediaVideo,
     LinkPreviewOptions,
     Message,
+    ReplyParameters,
 )
 
 import downloader
@@ -407,13 +410,30 @@ def _failure_report(message: Message, url: str, error: str, cause: str | None) -
     return "\n".join(lines)
 
 
+def _origin(message: Message, url: str,
+            ranges: list[tuple[int, int]] | None) -> dict | None:
+    """What resend() needs to deliver a failed request once it's fixed: the user's
+    chat and message, the link and the clip ranges that failed. None for the watch
+    queue, which retries on its own."""
+    chat_id = getattr(getattr(message, "chat", None), "id", None)
+    message_id = getattr(message, "message_id", None)
+    if not (isinstance(chat_id, int) and isinstance(message_id, int)):
+        return None
+    user_id = getattr(message.from_user, "id", None)
+    return {"chat_id": chat_id, "message_id": message_id,
+            "user_id": user_id if isinstance(user_id, int) else None,
+            "url": url, "ranges": [list(r) for r in ranges] if ranges else None}
+
+
 async def _failure(message: Message, config: Config, url: str, error: str,
                    cause: str | None = None, exc_info: bool = False,
-                   user_side: bool = False, report: bool = True) -> None:
+                   user_side: bool = False, report: bool = True,
+                   ranges: list[tuple[int, int]] | None = None) -> None:
     """Logs a failure the user saw, reports it to the owner and queues it for Claude.
 
-    Claude's worker answers under the report when it's done. report=False only
-    logs it: a post closed to guests (DownloadError.guest_wall).
+    Claude's worker answers under the report when it's done and, once a fix makes
+    the link work, resends it to the user (ranges: the clips that failed).
+    report=False only logs it: a post closed to guests (DownloadError.guest_wall).
     """
     _log_failure(message, url, error, cause, exc_info=exc_info)
     if not report or not config.owner_id:
@@ -430,7 +450,8 @@ async def _failure(message: Message, config: Config, url: str, error: str,
         return
     try:
         logger.info("Report queued for Claude: %s",
-                    inbox.add(config, sent.chat.id, sent.message_id, sent.text or text))
+                    inbox.add(config, sent.chat.id, sent.message_id, sent.text or text,
+                              origin=_origin(message, url, ranges)))
     except OSError:
         logger.exception("Couldn't queue the report for Claude")
         with contextlib.suppress(Exception):
@@ -460,11 +481,11 @@ async def handle_send_to_claude(callback: CallbackQuery, config: Config) -> None
 
 async def _report_download_error(
     message: Message, status: Message, config: Config, url: str,
-    e: downloader.DownloadError,
+    e: downloader.DownloadError, ranges: list[tuple[int, int]] | None = None,
 ) -> None:
     """Logs a download error, reports it to the owner and shows it to the user."""
     await _failure(message, config, url, str(e), downloader.error_detail(e),
-                   user_side=e.user_side, report=not e.guest_wall)
+                   user_side=e.user_side, report=not e.guest_wall, ranges=ranges)
     await status.edit_text(f"❌ {html.quote(_user_text(e))}")
 
 
@@ -538,11 +559,11 @@ async def _handle_cut(
             try:
                 result = await downloader.download_clips(url, config, work_dir, ranges)
             except downloader.DownloadError as e:
-                await _report_download_error(message, status, config, url, e)
+                await _report_download_error(message, status, config, url, e, ranges)
                 return
             except Exception as e:  # noqa: BLE001
                 await _failure(message, config, url, "Unexpected error",
-                               downloader.error_detail(e), exc_info=True)
+                               downloader.error_detail(e), exc_info=True, ranges=ranges)
                 await status.edit_text("❌ " + _STANDARD_ERROR)
                 return
             logger.info("Cut for %s: %s — %d of %d clip(s)", _who(message), url,
@@ -563,25 +584,19 @@ async def _handle_cut(
                     error = (result.errors.get(i)
                              or downloader.DownloadError("couldn't process this piece"))
                     await _failure(message, config, url, f"{label}: {error}",
-                                   user_side=error.user_side, report=not error.guest_wall)
+                                   user_side=error.user_side, report=not error.guest_wall,
+                                   ranges=[(start, end)])
                     text = str(error) if error.user_side else f"{error}. {_NOTIFIED}"
                     await message.answer(f"❌ {label}: {html.quote(text)}")
                     continue
                 try:
-                    await _upload(functools.partial(
-                        message.answer_video,
-                        video=FSInputFile(clip.path, filename="clip.mp4"),
-                        caption=label,
-                        duration=clip.duration,
-                        width=clip.width,
-                        height=clip.height,
-                        supports_streaming=True,
-                    ), on_glitch)
+                    await _send_clip(message, clip, label, on_glitch)
                     sent += 1
                 except Exception as e:  # noqa: BLE001
                     await _failure(message, config, url,
                                    f"{label}: Telegram didn't accept this clip",
-                                   downloader.error_detail(e), exc_info=True)
+                                   downloader.error_detail(e), exc_info=True,
+                                   ranges=[(start, end)])
                     reason = (_TELEGRAM_DOWN if _is_telegram_glitch(e)
                               else f"Telegram didn't accept this clip. {_NOTIFIED}")
                     await message.answer(f"❌ {label}: {reason}")
@@ -592,6 +607,78 @@ async def _handle_cut(
                 await _safe_edit(status, "❌ Couldn't produce any clips.")
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
+
+
+async def _send_clip(message: Message, clip: downloader.MediaItem, label: str,
+                     on_glitch=None) -> Message:
+    return await _upload(functools.partial(
+        message.answer_video,
+        video=FSInputFile(clip.path, filename="clip.mp4"),
+        caption=label,
+        duration=clip.duration,
+        width=clip.width,
+        height=clip.height,
+        supports_streaming=True,
+    ), on_glitch)
+
+
+# Resending a request that failed on the bot's side, once a fix makes it work
+# (the Claude worker runs `inbox.py resend <id>`).
+_FIXED_NOTE = ("✅ This link didn't download earlier because of a bug on my side. "
+               "It's fixed now — here it is:\n{url}")
+
+
+def _origin_ranges(origin: dict) -> list[tuple[int, int]]:
+    return [(int(start), int(end)) for start, end in origin.get("ranges") or []]
+
+
+async def refetch(config: Config, origin: dict):
+    """Downloads a failed request's link again; nothing reaches the user yet.
+
+    Returns (work_dir, result) for resend(); the caller removes work_dir. Raises
+    DownloadError if it still fails, a cut included: all its clips or nothing.
+    """
+    url, ranges = origin["url"], _origin_ranges(origin)
+    if not downloader.is_supported(url):
+        raise downloader.DownloadError("not a link the bot supports")
+    os.makedirs(config.download_dir, exist_ok=True)
+    work_dir = tempfile.mkdtemp(prefix="cut_" if ranges else "vdl_", dir=config.download_dir)
+    try:
+        if not ranges:
+            return work_dir, await downloader.download(url, config, work_dir)
+        result = await downloader.download_clips(url, config, work_dir, ranges)
+        for i, (start, end) in enumerate(ranges):
+            if i not in result.clips and not (result.duration and start >= result.duration):
+                raise result.errors.get(i) or downloader.DownloadError(
+                    f"{_fmt_ts(start)}–{_fmt_ts(end)}: couldn't cut this piece")
+        return work_dir, result
+    except BaseException:
+        shutil.rmtree(work_dir, ignore_errors=True)
+        raise
+
+
+async def resend(tg: Bot, origin: dict, result) -> int:
+    """Sends refetch()'s result to the user who saw the request fail, under a note
+    replying to their message. Returns the number of messages sent."""
+    chat_id, url = origin["chat_id"], origin["url"]
+    reply = None
+    if origin.get("message_id"):
+        reply = ReplyParameters(message_id=origin["message_id"], allow_sending_without_reply=True)
+    await tg.send_message(chat_id, _FIXED_NOTE.format(url=html.quote(url)),
+                          reply_parameters=reply,
+                          link_preview_options=LinkPreviewOptions(is_disabled=True))
+    # _send_media and _send_clip answer into a message's chat.
+    chat = Message(message_id=origin.get("message_id") or 0, date=datetime.now(timezone.utc),
+                   chat=Chat(id=chat_id, type="private")).as_(tg)
+    ranges = _origin_ranges(origin)
+    if not ranges:
+        return len(await _send_media(chat, result, url)) + 1
+    sent = 1
+    for i, (start, end) in enumerate(ranges):
+        if clip := result.clips.get(i):
+            await _send_clip(chat, clip, f"{_fmt_ts(start)}–{_fmt_ts(end)}")
+            sent += 1
+    return sent
 
 
 def _chunks(items: list, n: int):
