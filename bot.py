@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import functools
 import glob
+import json
 import logging
 import os
 import random
@@ -39,6 +40,7 @@ from aiogram.types import (
     LinkPreviewOptions,
     Message,
     ReplyParameters,
+    Update,
 )
 
 import downloader
@@ -98,7 +100,8 @@ async def cmd_start(message: Message) -> None:
 async def handle_cookies_upload(message: Message, config: Config) -> None:
     """The owner sends cookies.txt as a document; it's merged in live."""
     if not config.owner_id or not message.from_user or message.from_user.id != config.owner_id:
-        return  # others' documents are ignored
+        logger.info("Ignored for %s: a document, only the owner's cookies are taken", _who(message))
+        return
     doc = message.document
     name = (doc.file_name or "").lower()
     if not (name.endswith(".txt") or "cookie" in name):
@@ -184,10 +187,12 @@ def _looks_like_timecodes(text: str) -> bool:
 async def handle_link(message: Message, config: Config) -> None:
     url = downloader.extract_url(message.text)
     if not url:
+        logger.info("Rejected for %s: not a link", _who(message))
         await message.answer("That doesn't look like a link 🤔 Send me a video link.")
         return
 
     if not downloader.is_supported(url):
+        logger.info("Rejected for %s: %s — not a supported link", _who(message), url)
         await message.answer(
             "This link isn't supported. Send a link to a single video or post "
             "from TikTok, YouTube, Instagram, Threads or X."
@@ -200,6 +205,7 @@ async def handle_link(message: Message, config: Config) -> None:
         await _handle_cut(message, config, url, ranges, rejected)
     elif rejected or _looks_like_timecodes(cleaned):
         # Timecodes were meant but none parsed: don't download the whole video.
+        logger.info("Rejected for %s: %s — unreadable timecodes", _who(message), url)
         await message.answer(
             "⚠️ I couldn't read those timecodes. Use e.g. "
             "<code>1:00-1:10, 2:10-2:55</code> — format mm:ss, start before end."
@@ -299,6 +305,72 @@ def _who(message: Message) -> str:
         return "?"
     username = getattr(user, "username", None)
     return f"{user.id} @{username}" if username else str(user.id)
+
+
+# ── Request log: one line for every update the bot gets, before any handler ──
+
+
+def _quote(text: str) -> str:
+    """Users' text for a log line: JSON-quoted, so a newline in it can't start a
+    line that looks like the bot's own (the Grafana dashboard parses those)."""
+    return json.dumps(text, ensure_ascii=False)
+
+
+def _sender(event) -> str:
+    user = getattr(event, "from_user", None) or getattr(event, "user", None)
+    if user:
+        return f"{user.id} @{user.username}" if user.username else str(user.id)
+    chat = getattr(event, "sender_chat", None) or getattr(event, "actor_chat", None)
+    if chat:
+        return f"chat {chat.id}" + (f" @{chat.username}" if chat.username else "")
+    return "?"
+
+
+def _describe_message(message: Message) -> str:
+    what = [getattr(message.content_type, "value", str(message.content_type))]
+    if message.forward_origin:
+        what.insert(0, "forwarded")
+    if message.reply_to_message:
+        what.append(f"replying to {message.reply_to_message.message_id}")
+    if doc := message.document:
+        what.append(f"{_quote(doc.file_name or '')} ({doc.file_size or 0} bytes)")
+    if text := message.text or message.caption:
+        what.append(_quote(text))
+    return " ".join(what)
+
+
+def _request_line(update: Update) -> str:
+    """'Request <update id> from <id @username>[ in <chat type> <chat id>]: <what>'."""
+    kind = update.event_type
+    event = update.event
+    line = f"Request {update.update_id} from {_sender(event)}"
+    chat = getattr(event, "chat", None) or getattr(getattr(event, "message", None), "chat", None)
+    if chat and chat.type != "private":
+        line += f" in {chat.type} {chat.id}"
+    if isinstance(event, Message):
+        what = _describe_message(event)
+        if kind != "message":
+            what = f"{kind.replace('_', ' ')}: {what}"
+    elif kind == "callback_query":
+        what = f"button {_quote(event.data or '')}"
+        if isinstance(event.message, Message):
+            what += f" under message {event.message.message_id}"
+    elif kind == "message_reaction":
+        emoji = [getattr(r, "emoji", None) or getattr(r, "custom_emoji_id", None) or r.type
+                 for r in event.new_reaction]
+        what = f"reaction {_quote(' '.join(emoji))} on message {event.message_id}"
+    else:
+        what = kind.replace("_", " ")
+    return f"{line}: {what}"
+
+
+@dp.update.outer_middleware()
+async def _log_request(handler, update: Update, data: dict):
+    try:
+        logger.info("%s", _request_line(update))
+    except Exception:  # noqa: BLE001  (an odd update must still be handled)
+        logger.warning("Request %s: couldn't describe it", update.update_id, exc_info=True)
+    return await handler(update, data)
 
 
 # For failures the developer has to fix: every failure is reported to the owner.
@@ -544,6 +616,8 @@ async def _handle_cut(
         )
     total = sum(end - start for start, end in ranges)
     if total > MAX_CUT_SECONDS:
+        logger.info("Rejected for %s: %s — %s of clips, over the %s limit", _who(message), url,
+                    _fmt_ts(total), _fmt_ts(MAX_CUT_SECONDS))
         await message.answer(
             f"⚠️ That's {_fmt_ts(total)} of clips in total — I cut up to "
             f"{_fmt_ts(MAX_CUT_SECONDS)} per message."
