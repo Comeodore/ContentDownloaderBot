@@ -11,7 +11,6 @@ import asyncio
 import glob
 import json
 import logging
-import math
 import os
 import re
 import shutil
@@ -767,21 +766,19 @@ def _ensure_telegram_playable(path: str) -> str:
 
 
 # Photos with music (TikTok photo posts) go out as one video, not an album plus a
-# track (owner's request, 2026-12-20): at least 10 s, each photo on screen for
-# 3.3 s. One photo stays the whole 10 s; fewer than three cycle (A B A), more
-# make the video longer so none is dropped.
-SLIDESHOW_MIN_SECONDS = 10.0
-SLIDESHOW_PHOTO_SECONDS = SLIDESHOW_MIN_SECONDS / 3
+# track. Timing is the owner's (2026-12-20): one photo makes 6 s, two 5 s each,
+# three or more 3.3 s each (10 s for three, longer with more so none is dropped).
+# Music shorter than the video loops.
+SLIDESHOW_SECONDS = {1: 6.0, 2: 5.0}
+SLIDESHOW_PHOTO_SECONDS = 10.0 / 3
 _SLIDESHOW_FPS = 25
 _SLIDESHOW_MAX_SIDE = 1920
 
 
 def _slideshow_slots(n_photos: int) -> list[tuple[int, float]]:
     """(photo index, seconds on screen) in display order."""
-    if n_photos == 1:
-        return [(0, SLIDESHOW_MIN_SECONDS)]
-    count = max(n_photos, math.ceil(SLIDESHOW_MIN_SECONDS / SLIDESHOW_PHOTO_SECONDS - 1e-9))
-    return [(i % n_photos, SLIDESHOW_PHOTO_SECONDS) for i in range(count)]
+    sec = SLIDESHOW_SECONDS.get(n_photos, SLIDESHOW_PHOTO_SECONDS)
+    return [(i, sec) for i in range(n_photos)]
 
 
 def _image_size(path: str) -> tuple[int, int] | None:

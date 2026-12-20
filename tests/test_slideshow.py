@@ -9,9 +9,10 @@ import downloader as d
 
 
 @pytest.mark.parametrize("n, order, total", [
-    (1, [0], 10.0),
-    (2, [0, 1, 0], 10.0),
+    (1, [0], 6.0),
+    (2, [0, 1], 10.0),
     (3, [0, 1, 2], 10.0),
+    (4, [0, 1, 2, 3], 40 / 3),
     (5, [0, 1, 2, 3, 4], 50 / 3),
 ])
 def test_slots(n, order, total):
@@ -92,7 +93,7 @@ def test_real_slideshow(tmp_path):
     for stream in probe["streams"]:
         assert float(stream["duration"]) == pytest.approx(10, abs=0.2)
 
-    # A B A: red, blue, red again.
+    # 5 s each: red, then blue.
     def pixel(at):
         raw = subprocess.run(
             ["ffmpeg", "-v", "error", "-ss", str(at), "-i", item.path, "-frames:v", "1",
@@ -100,4 +101,4 @@ def test_real_slideshow(tmp_path):
             capture_output=True, check=True).stdout
         return max(range(3), key=lambda c: raw[c])
 
-    assert [pixel(t) for t in (1, 5, 8.5)] == [0, 2, 0]
+    assert [pixel(t) for t in (1, 4, 6, 9)] == [0, 0, 2, 2]
