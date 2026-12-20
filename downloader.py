@@ -773,7 +773,8 @@ SLIDESHOW_SECONDS = {1: 6.0, 2: 5.0}
 SLIDESHOW_PHOTO_SECONDS = 10.0 / 3
 # Owner's request (2026-12-20): photos change with a 0.2 s swipe left.
 SLIDESHOW_SWIPE_SECONDS = 0.2
-_SLIDESHOW_FPS = 25
+# 60 fps makes the 0.2 s swipe 12 frames (25 fps gave 5 and looked choppy).
+_SLIDESHOW_FPS = 60
 _SLIDESHOW_MAX_SIDE = 1920
 
 
@@ -818,13 +819,17 @@ def _slideshow_filter(slots: list[tuple[int, float]]) -> tuple[str, float]:
         # the other slides play, however many photos there are.
         chains.append(f"[{k}:v]format=yuv420p,loop=loop=-1:size=1,"
                       f"setpts=N/{_SLIDESHOW_FPS}/TB,trim=duration={length:.3f}[s{k}]")
-    last = "s0"
+    last, keep = "s0", [f"not(mod(n,{_SLIDESHOW_FPS // 2}))", f"gte(t,{total - 1.5 / _SLIDESHOW_FPS:.4f})"]
     for k, (_, sec) in enumerate(slots[1:], 1):
         start += slots[k - 1][1]
         chains.append(f"[{last}][s{k}]xfade=transition=slideleft:"
                       f"duration={SLIDESHOW_SWIPE_SECONDS}:offset={start:.3f}[x{k}]")
+        keep.append(f"between(t,{start - 0.001:.3f},{start + SLIDESHOW_SWIPE_SECONDS + 0.001:.3f})")
         last = f"x{k}"
-    chains.append(f"[{last}]null[v]")
+    # Only the swipes need 60 fps: the still stretches keep a frame every half
+    # second (variable frame rate), or encoding takes twice as long. The last
+    # frame stays so the picture lasts as long as the music.
+    chains.append(f"[{last}]select='{'+'.join(keep)}'[v]")
     return ";".join(chains), total
 
 
@@ -860,7 +865,7 @@ def _make_slideshow(photos: list[MediaItem], music: MediaItem, work_dir: str) ->
             # Music shorter than the video loops.
             "-stream_loop", "-1", "-i", music.path,
             "-filter_complex", graph,
-            "-map", "[v]", "-map", f"{len(slots)}:a:0",
+            "-map", "[v]", "-map", f"{len(slots)}:a:0", "-fps_mode", "vfr",
             "-af", f"afade=t=out:st={max(total - 0.5, 0):.3f}:d=0.5",
             *_H264_ARGS, "-tune", "stillimage", *_AAC_ARGS,
             "-t", f"{total:.3f}", "-movflags", "+faststart", out,
