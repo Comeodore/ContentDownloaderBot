@@ -93,7 +93,7 @@ def test_real_slideshow(tmp_path):
     for stream in probe["streams"]:
         assert float(stream["duration"]) == pytest.approx(10, abs=0.05)
 
-    # 5 s each: red, then blue, swiping left from 5.0 to 5.2 s.
+    # 5 s each: red, then blue, swiping left from 5.0 to 5.3 s.
     def pixel(at, x=320):
         raw = subprocess.run(
             ["ffmpeg", "-v", "error", "-ss", str(at), "-i", item.path, "-frames:v", "1",
@@ -101,26 +101,26 @@ def test_real_slideshow(tmp_path):
             capture_output=True, check=True).stdout
         return max(range(3), key=lambda c: raw[c])
 
-    assert [pixel(t) for t in (1, 4.9, 5.3, 9)] == [0, 0, 2, 2]
+    assert [pixel(t) for t in (1, 4.9, 5.4, 9)] == [0, 0, 2, 2]
     # The swipe runs at full frame rate; the still stretches don't.
     frames = [float(t) for t in subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "frame=pts_time",
          "-of", "csv=p=0", item.path], capture_output=True, text=True, check=True).stdout.split()]
-    assert sum(5.0 <= t < 5.2 for t in frames) >= 11
+    assert sum(5.0 <= t < 5.3 for t in frames) >= 17
     assert len(frames) < 90
     assert max(b - a for a, b in zip(frames, frames[1:])) <= 0.55
     assert frames[-1] == pytest.approx(10 - 1 / 60, abs=0.005)
     # Mid-swipe the old photo is on the left, the new one on the right.
-    assert (pixel(5.1, x=40), pixel(5.1, x=600)) == (0, 2)
+    assert (pixel(5.15, x=40), pixel(5.15, x=600)) == (0, 2)
 
 
 def test_swipe_keeps_photo_times():
     graph, total = d._slideshow_filter(d._slideshow_slots(3))
     assert total == pytest.approx(10)
-    assert "trim=duration=3.533[s0]" in graph and "trim=duration=3.333[s2]" in graph
+    assert "trim=duration=3.633[s0]" in graph and "trim=duration=3.333[s2]" in graph
     assert "offset=3.333[x1]" in graph and "offset=6.667[x2]" in graph
-    assert graph.count("slideleft:duration=0.2") == 2
-    assert "between(t,3.332,3.534)" in graph and "between(t,6.666,6.868)" in graph
+    assert graph.count("slideleft:duration=0.3") == 2
+    assert "between(t,3.332,3.634)" in graph and "between(t,6.666,6.968)" in graph
 
 
 def test_one_photo_has_no_swipe():

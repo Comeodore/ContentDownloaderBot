@@ -771,9 +771,9 @@ def _ensure_telegram_playable(path: str) -> str:
 # Music shorter than the video loops.
 SLIDESHOW_SECONDS = {1: 6.0, 2: 5.0}
 SLIDESHOW_PHOTO_SECONDS = 10.0 / 3
-# Owner's request (2026-12-20): photos change with a 0.2 s swipe left.
-SLIDESHOW_SWIPE_SECONDS = 0.2
-# 60 fps makes the 0.2 s swipe 12 frames (25 fps gave 5 and looked choppy).
+# Owner's request (2026-12-20): photos change with a 0.3 s swipe left.
+SLIDESHOW_SWIPE_SECONDS = 0.3
+# 60 fps makes the 0.3 s swipe 18 frames (25 fps gave too few and looked choppy).
 _SLIDESHOW_FPS = 60
 _SLIDESHOW_MAX_SIDE = 1920
 
