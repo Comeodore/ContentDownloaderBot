@@ -93,12 +93,27 @@ def test_real_slideshow(tmp_path):
     for stream in probe["streams"]:
         assert float(stream["duration"]) == pytest.approx(10, abs=0.2)
 
-    # 5 s each: red, then blue.
-    def pixel(at):
+    # 5 s each: red, then blue, swiping left from 5.0 to 5.2 s.
+    def pixel(at, x=320):
         raw = subprocess.run(
             ["ffmpeg", "-v", "error", "-ss", str(at), "-i", item.path, "-frames:v", "1",
-             "-vf", "crop=2:2:320:400,scale=1:1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+             "-vf", f"crop=2:2:{x}:400,scale=1:1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
             capture_output=True, check=True).stdout
         return max(range(3), key=lambda c: raw[c])
 
-    assert [pixel(t) for t in (1, 4, 6, 9)] == [0, 0, 2, 2]
+    assert [pixel(t) for t in (1, 4.9, 5.3, 9)] == [0, 0, 2, 2]
+    # Mid-swipe the old photo is on the left, the new one on the right.
+    assert (pixel(5.1, x=40), pixel(5.1, x=600)) == (0, 2)
+
+
+def test_swipe_keeps_photo_times():
+    graph, total = d._slideshow_filter(d._slideshow_slots(3))
+    assert total == pytest.approx(10)
+    assert "trim=duration=3.533[s0]" in graph and "trim=duration=3.333[s2]" in graph
+    assert "offset=3.333[x1]" in graph and "offset=6.667[x2]" in graph
+    assert graph.count("slideleft:duration=0.2") == 2
+
+
+def test_one_photo_has_no_swipe():
+    graph, total = d._slideshow_filter(d._slideshow_slots(1))
+    assert total == 6 and "xfade" not in graph

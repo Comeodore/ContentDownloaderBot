@@ -771,6 +771,8 @@ def _ensure_telegram_playable(path: str) -> str:
 # Music shorter than the video loops.
 SLIDESHOW_SECONDS = {1: 6.0, 2: 5.0}
 SLIDESHOW_PHOTO_SECONDS = 10.0 / 3
+# Owner's request (2026-12-20): photos change with a 0.2 s swipe left.
+SLIDESHOW_SWIPE_SECONDS = 0.2
 _SLIDESHOW_FPS = 25
 _SLIDESHOW_MAX_SIDE = 1920
 
@@ -801,8 +803,29 @@ def _slideshow_canvas(size: tuple[int, int]) -> tuple[int, int]:
     return max(2, int(w * scale) // 2 * 2), max(2, int(h * scale) // 2 * 2)
 
 
-def _concat_quote(path: str) -> str:
-    return "'" + path.replace("'", "'\\''") + "'"
+def _slideshow_filter(slots: list[tuple[int, float]]) -> tuple[str, float]:
+    """The filter graph over one still per slot (inputs 0..n-1) and the video length.
+
+    Each slide changes with a swipe left (xfade slideleft) that starts when the
+    next photo's time does, so the photos keep their times and the video its length:
+    every slide but the last runs SLIDESHOW_SWIPE_SECONDS longer, under the swipe.
+    """
+    total = sum(sec for _, sec in slots)
+    chains, start = [], 0.0
+    for k, (_, sec) in enumerate(slots):
+        length = sec + (SLIDESHOW_SWIPE_SECONDS if k < len(slots) - 1 else 0)
+        # loop repeats the one decoded frame on demand: no frames pile up while
+        # the other slides play, however many photos there are.
+        chains.append(f"[{k}:v]format=yuv420p,loop=loop=-1:size=1,"
+                      f"setpts=N/{_SLIDESHOW_FPS}/TB,trim=duration={length:.3f}[s{k}]")
+    last = "s0"
+    for k, (_, sec) in enumerate(slots[1:], 1):
+        start += slots[k - 1][1]
+        chains.append(f"[{last}][s{k}]xfade=transition=slideleft:"
+                      f"duration={SLIDESHOW_SWIPE_SECONDS}:offset={start:.3f}[x{k}]")
+        last = f"x{k}"
+    chains.append(f"[{last}]null[v]")
+    return ";".join(chains), total
 
 
 def _make_slideshow(photos: list[MediaItem], music: MediaItem, work_dir: str) -> MediaItem | None:
@@ -814,15 +837,13 @@ def _make_slideshow(photos: list[MediaItem], music: MediaItem, work_dir: str) ->
         return None
     w, h = _slideshow_canvas(size)
     slots = _slideshow_slots(len(photos))
-    total = sum(sec for _, sec in slots)
-    listing = os.path.join(work_dir, "slideshow.ffconcat")
+    graph, total = _slideshow_filter(slots)
     out = os.path.join(work_dir, "slideshow.mp4")
     fit = (f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=rgb24")
     try:
-        # Each photo is fitted into the first one's frame beforehand: a size or
-        # pixel format change inside the concat input rebuilds the filter graph,
-        # which drops every slide before the last one.
+        # Each photo is fitted into the first one's frame beforehand: xfade takes
+        # only inputs of one size.
         slides = []
         for k, photo in enumerate(photos):
             slide = os.path.join(work_dir, f"slide-{k:03d}.png")
@@ -831,21 +852,15 @@ def _make_slideshow(photos: list[MediaItem], music: MediaItem, work_dir: str) ->
                            check=True, timeout=60, capture_output=True)
             slides.append(slide)
 
-        # The last file is listed twice, or the concat demuxer ignores its duration.
-        lines = ["ffconcat version 1.0"]
-        for i, sec in slots:
-            lines += [f"file {_concat_quote(slides[i])}", f"duration {sec:.3f}"]
-        lines.append(f"file {_concat_quote(slides[slots[-1][0]])}")
-        with open(listing, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")
-
+        inputs = []
+        for i, _ in slots:
+            inputs += ["-framerate", str(_SLIDESHOW_FPS), "-i", slides[i]]
         subprocess.run([
-            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-            "-f", "concat", "-safe", "0", "-i", listing,
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", *inputs,
             # Music shorter than the video loops.
             "-stream_loop", "-1", "-i", music.path,
-            "-map", "0:v:0", "-map", "1:a:0",
-            "-vf", f"fps={_SLIDESHOW_FPS},format=yuv420p",
+            "-filter_complex", graph,
+            "-map", "[v]", "-map", f"{len(slots)}:a:0",
             "-af", f"afade=t=out:st={max(total - 0.5, 0):.3f}:d=0.5",
             *_H264_ARGS, "-tune", "stillimage", *_AAC_ARGS,
             "-t", f"{total:.3f}", "-movflags", "+faststart", out,
