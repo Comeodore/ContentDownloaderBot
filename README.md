@@ -2,7 +2,7 @@
 
 Telegram bot: send a link, get the video or photos back.
 
-- **TikTok**: videos without watermark, photo slideshows with their music
+- **TikTok**: videos without watermark; photo posts come as one video with their music: each photo on screen for 3.3 s, cycling to fill at least 10 s (a single photo: 10 s)
 - **Instagram**: public reels, posts, carousels
 - **YouTube**: Shorts, videos, clips
 - **Threads**: public videos, photos, carousels

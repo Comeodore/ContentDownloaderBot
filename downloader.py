@@ -1,7 +1,7 @@
 """yt-dlp wrapper: videos and photos from TikTok, Instagram, YouTube, Threads and X.
 
 Handles single videos, photos and multi-item posts (carousels, TikTok slideshows
-with music). Instagram photos and stories, Threads, X photos and GIFs and TikTok
+with music, which become one video). Instagram photos and stories, Threads, X photos and GIFs and TikTok
 photo posts come from our plugins in yt_dlp_plugins: yt-dlp itself only takes
 videos there.
 """
@@ -11,6 +11,7 @@ import asyncio
 import glob
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -99,7 +100,7 @@ _URL_TAIL = ".,;:!?…»\"'>]"
 
 VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov"}
 PHOTO_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
-# TikTok slideshow music comes as a separate track.
+# TikTok slideshow music comes as a separate track (see _make_slideshow).
 AUDIO_EXTS = {".mp3", ".m4a"}
 _SKIP_EXTS = {".part", ".ytdl", ".temp", ".f4v"}
 # yt-dlp's tracks before merging: "001-id.f140.m4a".
@@ -113,7 +114,8 @@ class MediaItem:
     width: int | None = None
     height: int | None = None
     duration: int | None = None
-    # Slideshow music, sent as a separate track with these tags.
+    # Slideshow music; sent as a separate track with these tags only when the
+    # slideshow video couldn't be made.
     is_audio: bool = False
     # An X GIF (a silent mp4): sent as an animation when it comes alone. Albums
     # take no animations, so among other media it goes as a video.
@@ -764,6 +766,102 @@ def _ensure_telegram_playable(path: str) -> str:
     return final
 
 
+# Photos with music (TikTok photo posts) go out as one video, not an album plus a
+# track (owner's request, 2026-12-20): at least 10 s, each photo on screen for
+# 3.3 s. One photo stays the whole 10 s; fewer than three cycle (A B A), more
+# make the video longer so none is dropped.
+SLIDESHOW_MIN_SECONDS = 10.0
+SLIDESHOW_PHOTO_SECONDS = SLIDESHOW_MIN_SECONDS / 3
+_SLIDESHOW_FPS = 25
+_SLIDESHOW_MAX_SIDE = 1920
+
+
+def _slideshow_slots(n_photos: int) -> list[tuple[int, float]]:
+    """(photo index, seconds on screen) in display order."""
+    if n_photos == 1:
+        return [(0, SLIDESHOW_MIN_SECONDS)]
+    count = max(n_photos, math.ceil(SLIDESHOW_MIN_SECONDS / SLIDESHOW_PHOTO_SECONDS - 1e-9))
+    return [(i % n_photos, SLIDESHOW_PHOTO_SECONDS) for i in range(count)]
+
+
+def _image_size(path: str) -> tuple[int, int] | None:
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=width,height", "-of", "json", path],
+            capture_output=True, text=True, timeout=30,
+        ).stdout
+        s = json.loads(out)["streams"][0]
+        return int(s["width"]), int(s["height"])
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _slideshow_canvas(size: tuple[int, int]) -> tuple[int, int]:
+    """The first photo's size, capped and even (H.264 4:2:0 needs even sides)."""
+    w, h = size
+    scale = min(1.0, _SLIDESHOW_MAX_SIDE / max(w, h))
+    return max(2, int(w * scale) // 2 * 2), max(2, int(h * scale) // 2 * 2)
+
+
+def _concat_quote(path: str) -> str:
+    return "'" + path.replace("'", "'\\''") + "'"
+
+
+def _make_slideshow(photos: list[MediaItem], music: MediaItem, work_dir: str) -> MediaItem | None:
+    """Photos plus music as one H.264/AAC mp4; None if ffmpeg fails (sent apart then)."""
+    size = _image_size(photos[0].path)
+    if not size:
+        logger.warning("Couldn't read the size of %s, no slideshow",
+                       os.path.basename(photos[0].path))
+        return None
+    w, h = _slideshow_canvas(size)
+    slots = _slideshow_slots(len(photos))
+    total = sum(sec for _, sec in slots)
+    listing = os.path.join(work_dir, "slideshow.ffconcat")
+    out = os.path.join(work_dir, "slideshow.mp4")
+    fit = (f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
+           f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=rgb24")
+    try:
+        # Each photo is fitted into the first one's frame beforehand: a size or
+        # pixel format change inside the concat input rebuilds the filter graph,
+        # which drops every slide before the last one.
+        slides = []
+        for k, photo in enumerate(photos):
+            slide = os.path.join(work_dir, f"slide-{k:03d}.png")
+            subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                            "-i", photo.path, "-vf", fit, "-frames:v", "1", slide],
+                           check=True, timeout=60, capture_output=True)
+            slides.append(slide)
+
+        # The last file is listed twice, or the concat demuxer ignores its duration.
+        lines = ["ffconcat version 1.0"]
+        for i, sec in slots:
+            lines += [f"file {_concat_quote(slides[i])}", f"duration {sec:.3f}"]
+        lines.append(f"file {_concat_quote(slides[slots[-1][0]])}")
+        with open(listing, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+
+        subprocess.run([
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "concat", "-safe", "0", "-i", listing,
+            # Music shorter than the video loops.
+            "-stream_loop", "-1", "-i", music.path,
+            "-map", "0:v:0", "-map", "1:a:0",
+            "-vf", f"fps={_SLIDESHOW_FPS},format=yuv420p",
+            "-af", f"afade=t=out:st={max(total - 0.5, 0):.3f}:d=0.5",
+            *_H264_ARGS, "-tune", "stillimage", *_AAC_ARGS,
+            "-t", f"{total:.3f}", "-movflags", "+faststart", out,
+        ], check=True, timeout=600, capture_output=True)
+    except Exception:  # noqa: BLE001
+        logger.warning("Couldn't make a slideshow of %d photo(s), sending them apart",
+                       len(photos), exc_info=True)
+        if os.path.exists(out):
+            os.remove(out)
+        return None
+    return MediaItem(path=out, is_video=True, width=w, height=h, duration=round(total))
+
+
 def _download_blocking(url: str, config: Config, work_dir: str) -> DownloadResult:
     url = _resolve_share_link(_normalize_url(url))
     # autonumber keeps the carousel order
@@ -803,6 +901,14 @@ def _download_blocking(url: str, config: Config, work_dir: str) -> DownloadResul
             item.duration = meta.get("dur")
             item.is_animation = bool(entry.get("videobot_animation"))
         items.append(item)
+
+    photos = [i for i in items if not i.is_video and not i.is_audio]
+    music = [i for i in items if i.is_audio]
+    if photos and music and len(photos) + len(music) == len(items):
+        started = time.monotonic()
+        if slideshow := _make_slideshow(photos, music[0], work_dir):
+            items = [slideshow]
+        convert_seconds += time.monotonic() - started
 
     total = sum(os.path.getsize(i.path) for i in items)
     if total > config.max_file_size_bytes:

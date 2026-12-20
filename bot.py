@@ -63,7 +63,7 @@ watch.register(dp)
 
 WELCOME = (
     "👋 Hi! Send me a link and I'll send back the video or photos:\n\n"
-    "• TikTok — videos without watermark, photo slideshows + their music\n"
+    "• TikTok — videos without watermark, photo slideshows as a video with their music\n"
     "• Instagram — public Reels, posts, carousels\n"
     "• YouTube — Shorts, videos and clips\n"
     "• Threads — public videos, photos, carousels\n"
@@ -83,7 +83,7 @@ BOT_SHORT_DESCRIPTION = (
 BOT_DESCRIPTION = (
     "Downloads videos and posts from TikTok, Instagram, YouTube, Threads and X — "
     "just send a link.\n\n"
-    "• TikTok — videos without watermark, photo slideshows with their music\n"
+    "• TikTok — videos without watermark, photo slideshows as a video with their music\n"
     "• Instagram — public Reels, posts, carousels\n"
     "• YouTube — Shorts, videos and clips\n"
     "• Threads — public videos, photos, carousels\n"
@@ -817,7 +817,8 @@ async def _send_media(message: Message, result: downloader.DownloadResult, url: 
         sent.extend(await _upload(functools.partial(
             message.answer_media_group, media=media, **quiet), on_glitch))
 
-    # TikTok slideshow music: audio can't join a photo album, so it follows alone.
+    # TikTok slideshow music, when the slideshow video couldn't be made: audio
+    # can't join a photo album, so it follows alone.
     for it in result.items:
         if it.is_audio:
             sent.append(await _upload(functools.partial(
